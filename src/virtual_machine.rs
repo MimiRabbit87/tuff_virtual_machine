@@ -4,6 +4,7 @@ use std::{
     path::Path,
     process::exit,
     sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use cpal::{
@@ -12,7 +13,7 @@ use cpal::{
 };
 
 use crate::{
-    instruction::Opcode, memory::RAM, random::TinyMT8Bit, screen::Screen,
+    instruction::Opcode, memory::RAM, random::XorShift64, screen::Screen,
     stderr_silencer::with_stderr_silenced,
 };
 
@@ -117,7 +118,7 @@ pub struct VirtualMachine {
     delay_timer: u8,
     sound_timer: u8,
     wait_key_released: bool,
-    random_number_generator: TinyMT8Bit,
+    random_number_generator: XorShift64,
     audio_player: AudioPlayer,
     was_playing: bool,
     drew: bool,
@@ -148,7 +149,12 @@ impl VirtualMachine {
                 delay_timer: 0,
                 sound_timer: 0,
                 wait_key_released: false,
-                random_number_generator: TinyMT8Bit::new(),
+                random_number_generator: XorShift64::new(
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos() as u64,
+                ),
                 audio_player: AudioPlayer::new(),
                 was_playing: false,
                 drew: false,
@@ -475,7 +481,7 @@ impl VirtualMachine {
                 self.program_counter = (self.registers[0] as u16 + offset) as usize;
             }
             Opcode::Rand(x, n) => {
-                self.registers[x as usize] = self.random_number_generator.next().unwrap() & n;
+                self.registers[x as usize] = self.random_number_generator.next_u8() & n;
             }
             Opcode::Draw(x, y, n) => {
                 let x_position: usize = self.registers[x as usize] as usize;
