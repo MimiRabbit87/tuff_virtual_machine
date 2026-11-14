@@ -1,3 +1,4 @@
+mod argument;
 mod initialization;
 mod instruction;
 mod memory;
@@ -8,7 +9,6 @@ mod stderr_silencer;
 mod virtual_machine;
 
 use std::{
-    env::Args,
     io::Write,
     path::Path,
     print, println,
@@ -19,277 +19,14 @@ use std::{
 
 use minifb::Key;
 
-use crate::{screen::Screen, spin_sleep::sleep};
+use crate::{argument::Arguments, screen::Screen, spin_sleep::sleep};
 
 const DURATION_1_SECOND: Duration = Duration::from_secs(1);
 const UNDER_RECOMMENDED_FREQUENCY_HZ: u16 = 1990;
 const TICK_RATE: u8 = 60;
 const DURATION_FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / TICK_RATE as u64);
 
-struct Arguments {
-    should_exit: bool,
-    executable_file_path: Option<String>,
-    running_at_frequency_hz: Option<u32>,
-    show_information: bool,
-    no_vertical_synchronization: bool,
-}
-
-impl Arguments {
-    pub fn parse() -> Self {
-        let mut should_exit: bool = false;
-        let mut is_help: bool = false;
-        let mut arguments: Args = std::env::args();
-        let path_string: String = arguments.next().unwrap();
-        let path: &Path = Path::new(&path_string);
-        let mut executable_file_path: Option<String> = None;
-        let mut running_at_frequency_hz: Option<u32> = None;
-        let mut show_information: bool = false;
-        let mut no_vertical_synchronization: bool = false;
-
-        // bit0: should_parse_executable, bit1: is_parsed_executable
-        // bit2: should_parse_frequency, bit3: is_parsed_frequency
-        let mut temp: u8 = 0;
-
-        macro_rules! error_exit {
-            ($($arg:tt)*) => {
-                println!($($arg)*);
-                should_exit = true;
-                break;
-            };
-        }
-
-        while let Some(argument) = arguments.next() {
-            if argument == "--help" {
-                println!(
-                    "\x1b[0mA CHIP-8 virtual machine, running programs
-
-\x1b[1;32mUsage: \x1b[1;96m{} \x1b[0;36m[OPTIONS]
-
-\x1b[1;32mOptions:
-  \x1b[1;96m-r\x1b[0m, \x1b[1;96m--run \x1b[0;36m<PATH>
-      \x1b[0mThe path of the program to run
-
-  \x1b[1;96m-f\x1b[0m, \x1b[1;96m--frequency \x1b[0;36m<FREQUENCY_HZ>
-      \x1b[0mThe main frequency at which Tuff Virtual Machine will run. Leave empty to run at frequency of 500Hz by default. Type '\x1b[1;33m0\x1b[0m' to enable unlimited mode (unstable)
-
-  \x1b[1;96m-i\x1b[0m, \x1b[1;96m--with-debug-information
-      \x1b[0mShow debug information
-
-      \x1b[1;96m--no-vertical-synchronization
-      \x1b[0mDisable 60Hz frame synchronization. By default, the VM waits for the render thread
-
-  \x1b[1;96m-h\x1b[0m, \x1b[1;96m--help
-      \x1b[0mPrint help (see a summary with '\x1b[1;33m-h\x1b[0m')
-
-  \x1b[1;96m-V\x1b[0m, \x1b[1;96m--version
-      \x1b[0mPrint version\x1b[0m",
-                    path.file_name().unwrap().to_str().unwrap()
-                );
-                should_exit = true;
-                is_help = true;
-                break;
-            } else if argument == "--version" {
-                println!("\x1b[0mTuff Virtual Machine 0.1.1");
-                should_exit = true;
-                is_help = true;
-                break;
-            } else if argument == "--frequency" {
-                if temp & 0b0000_1000 != 0 {
-                    error_exit!(
-                        "\x1b[1;31merror: \x1b[0mthe argument '\x1b[1;33m--frequency <FREQUENCY_HZ>\x1b[0m' cannot be used multiple times"
-                    );
-                };
-                if let Some(value) = arguments.next() {
-                    if let Ok(num) = value.parse::<u32>() {
-                        running_at_frequency_hz = Some(num);
-                        temp |= 0b0000_1000;
-                    } else {
-                        error_exit!(
-                            "\x1b[1;31merror: \x1b[0minvalid value '\x1b[1;33m{}\x1b[0m' for '\x1b[1;33m--frequency <FREQUENCY_HZ>\x1b[0m': number too large to fit in target type",
-                            value
-                        );
-                    };
-                } else {
-                    error_exit!(
-                        "\x1b[1;31merror: \x1b[0ma value is required for '\x1b[1;33m--frequency <FREQUENCY_HZ>\x1b[0m' but none was supplied"
-                    );
-                };
-            } else if argument == "--run" {
-                if temp & 0b0000_0010 != 0 {
-                    error_exit!(
-                        "\x1b[1;31merror: \x1b[0mthe argument '\x1b[1;33m--run <PATH>\x1b[0m' cannot be used multiple times"
-                    );
-                };
-                if let Some(value) = arguments.next() {
-                    executable_file_path = Some(value);
-                    temp |= 0b0000_0010;
-                } else {
-                    error_exit!(
-                        "\x1b[1;31merror: \x1b[0ma value is required for '\x1b[1;33m--run <PATH>\x1b[0m' but none was supplied"
-                    );
-                };
-            } else if argument == "--with-debug-information" {
-                if show_information {
-                    error_exit!(
-                        "\x1b[1;31merror: \x1b[0mthe argument '\x1b[1;33m--with-debug-information\x1b[0m' cannot be used multiple times"
-                    );
-                };
-                show_information = true;
-            } else if argument == "--no-vertical-synchronization" {
-                if no_vertical_synchronization {
-                    error_exit!(
-                        "\x1b[1;31merror: \x1b[0mthe argument '\x1b[1;33m--no-vertical-synchronization\x1b[0m' cannot be used multiple times"
-                    );
-                };
-                no_vertical_synchronization = true;
-            } else if argument.starts_with('-') && !argument.starts_with("--") {
-                let rest: &str = &argument[1..];
-                let characters: Vec<char> = rest.chars().collect();
-                let mut i: usize = 0;
-                while i < characters.len() {
-                    let character: char = characters[i];
-                    match character {
-                        'h' => {
-                            println!(
-                                "\x1b[0mRuns CHIP-8 programs
-
-\x1b[1;32mUsage: \x1b[1;96m{} \x1b[0;36m[OPTIONS]
-
-\x1b[1;32mOptions:
-  \x1b[1;96m-r\x1b[0m, \x1b[1;96m--run \x1b[0;36m<PATH>                   \x1b[0mThe path of the program to run
-  \x1b[1;96m-f\x1b[0m, \x1b[1;96m--frequency \x1b[0;36m<FREQUENCY_HZ>     \x1b[0mThe main frequency at which Tuff Virtual Machine will run
-  \x1b[1;96m-i\x1b[0m, \x1b[1;96m--with-debug-information       \x1b[0mShow debug information
-      \x1b[1;96m--no-vertical-synchronization  \x1b[0mDisable 60Hz frame synchronization
-  \x1b[1;96m-h\x1b[0m, \x1b[1;96m--help                         \x1b[0mPrint help (see more with '\x1b[1;33m--help\x1b[0m')
-  \x1b[1;96m-V\x1b[0m, \x1b[1;96m--version                      \x1b[0mPrint version\x1b[0m",
-                                path.file_name().unwrap().to_str().unwrap()
-                            );
-                            should_exit = true;
-                            is_help = true;
-                            break;
-                        }
-                        'V' => {
-                            println!("\x1b[0mTuff Virtual Machine 0.1.1\x1b[0m");
-                            should_exit = true;
-                            is_help = true;
-                            break;
-                        }
-                        'i' => {
-                            if show_information {
-                                error_exit!(
-                                    "\x1b[1;31merror: \x1b[0mthe argument '\x1b[1;33m-i\x1b[0m' cannot be used multiple times"
-                                );
-                            };
-                            show_information = true;
-                        }
-                        'f' => {
-                            if temp & 0b0000_1000 != 0 {
-                                error_exit!(
-                                    "\x1b[1;31merror: \x1b[0mthe argument '\x1b[1;33m-f <FREQUENCY_HZ>\x1b[0m' cannot be used multiple times"
-                                );
-                            };
-                            if i + 1 < characters.len() {
-                                let value_string: String = characters[i + 1..].iter().collect();
-                                if let Ok(number) = value_string.parse::<u32>() {
-                                    running_at_frequency_hz = Some(number);
-                                    temp |= 0b0000_1000;
-                                    i = characters.len();
-                                } else {
-                                    error_exit!(
-                                        "\x1b[1;31merror: \x1b[0minvalid value '\x1b[1;33m{}\x1b[0m' for '\x1b[1;33m-f <FREQUENCY_HZ>\x1b[0m': number too large to fit in target type",
-                                        value_string
-                                    );
-                                };
-                            } else {
-                                if let Some(value) = arguments.next() {
-                                    if let Ok(number) = value.parse::<u32>() {
-                                        running_at_frequency_hz = Some(number);
-                                        temp |= 0b0000_1000;
-                                    } else {
-                                        error_exit!(
-                                            "\x1b[1;31merror: \x1b[0minvalid value '\x1b[1;33m{}\x1b[0m' for '\x1b[1;33m-f <FREQUENCY_HZ>\x1b[0m': number too large to fit in target type",
-                                            value
-                                        );
-                                    };
-                                } else {
-                                    error_exit!(
-                                        "\x1b[1;31merror: \x1b[0ma value is required for '\x1b[1;33m-f <FREQUENCY_HZ>\x1b[0m' but none was supplied"
-                                    );
-                                }
-                            }
-                        }
-                        'r' => {
-                            if temp & 0b0000_0010 != 0 {
-                                error_exit!(
-                                    "\x1b[1;31merror: \x1b[0mthe argument '\x1b[1;33m-r <PATH>\x1b[0m' cannot be used multiple times"
-                                );
-                            };
-                            if i + 1 < characters.len() {
-                                let value_string: String = characters[i + 1..].iter().collect();
-                                if value_string.starts_with('-') {
-                                    error_exit!(
-                                        "\x1b[1;31merror: \x1b[0munexpected argument '\x1b[1;33m{}\x1b[0m' found",
-                                        value_string
-                                    );
-                                };
-                                executable_file_path = Some(value_string);
-                                temp |= 0b0000_0010;
-                                i = characters.len();
-                            } else {
-                                if let Some(value) = arguments.next() {
-                                    executable_file_path = Some(value);
-                                    temp |= 0b0000_0010;
-                                } else {
-                                    error_exit!(
-                                        "\x1b[1;31merror: \x1b[0ma value is required for '\x1b[1;33m-r <PATH>\x1b[0m' but none was supplied"
-                                    );
-                                };
-                            };
-                        }
-                        _ => {
-                            error_exit!(
-                                "\x1b[1;31merror: \x1b[0munexpected argument '\x1b[1;33m-{}\x1b[0m' found",
-                                character
-                            );
-                        }
-                    };
-                    if should_exit || is_help {
-                        break;
-                    };
-                    i += 1;
-                }
-            } else if argument == "--" {
-                break;
-            } else {
-                error_exit!(
-                    "\x1b[1;31merror: \x1b[0munexpected argument '\x1b[1;33m{}\x1b[0m' found",
-                    argument
-                );
-            };
-
-            if should_exit || is_help {
-                break;
-            };
-        }
-
-        if should_exit && !is_help {
-            println!(
-                "\n\x1b[1;32mUsage: \x1b[1;36m{} \x1b[36m[OPTIONS]\n\n\x1b[0mFor more information, try '\x1b[1;36m--help\x1b[0m'.",
-                path.file_name().unwrap().to_str().unwrap()
-            );
-        };
-
-        Self {
-            should_exit,
-            executable_file_path,
-            running_at_frequency_hz,
-            show_information,
-            no_vertical_synchronization,
-        }
-    }
-}
-
-fn main() {
+fn main() -> () {
     let argument: Arguments = Arguments::parse();
 
     if argument.should_exit {
@@ -318,7 +55,8 @@ fn main() {
             if no_vertical_synchronization
                 && (440 > running_at_frequency_hz || running_at_frequency_hz > 520)
             {
-                "\r\x1b[KNote: To simulate vertical synchronization, run Tuff Virtual Machine at frequency of around 500Hz.\n"
+                "\r\x1b[KNote: To simulate vertical synchronization, \
+run Tuff Virtual Machine at frequency of around 500Hz.\n"
             } else {
                 ""
             },
@@ -326,7 +64,10 @@ fn main() {
                 || running_at_frequency_hz >= UNDER_RECOMMENDED_FREQUENCY_HZ as u32
             {
                 format!(
-                    "\r\x1b[KWarning: Running at high frequency (above {}KHz) may bring instability, high power consumption, and program crashes!\n\r\x1b[KNote: Recommended frequency is below {}Hz for optimal stability.\n",
+                    "\
+\r\x1b[KWarning: Running at high frequency (above {}KHz) may bring instability, \
+high power consumption, and program crashes!
+\r\x1b[KNote: Recommended frequency is below {}Hz for optimal stability.\n",
                     UNDER_RECOMMENDED_FREQUENCY_HZ, UNDER_RECOMMENDED_FREQUENCY_HZ
                 )
             } else {
@@ -349,7 +90,7 @@ fn main() {
 
     let mut screen_buffer: [u32; 64 * 32] = [0; 64 * 32];
     let mut next_frame: Instant = Instant::now() + DURATION_FRAME_INTERVAL;
-    spawn(move || {
+    spawn(move || -> ! {
         let deviation: i64 = (running_at_frequency_hz as f32 * 0.015).round() as i64;
         let mut last_second: Instant = Instant::now();
         let mut tick_counter: u32 = 0;
@@ -368,7 +109,8 @@ fn main() {
                 tick_counter += 1;
             };
 
-            if Instant::now() - last_second > DURATION_1_SECOND {
+            let now: Instant = Instant::now();
+            if now - last_second > DURATION_1_SECOND {
                 if no_vertical_synchronization && running_at_frequency_hz != 0 {
                     if (tick_counter as i64 - running_at_frequency_hz as i64) < -deviation {
                         let _: Result<(), std::sync::mpsc::SendError<virtual_machine::Speed>> =
@@ -383,7 +125,7 @@ fn main() {
                     print!("\r\x1b[KReal Main Frequency: {}Hz", real_frequency_hz);
                     std::io::stdout().flush().unwrap();
                 };
-                last_second = Instant::now();
+                last_second = now;
                 tick_counter = 0;
             };
 
@@ -391,7 +133,13 @@ fn main() {
 
             if show_information {
                 let information: String = format!(
-                    "\x1b[1;1H{}\x1b[KReal Main Frequency: {}Hz\n\r\x1b[KRegisters (v0x0-v0xF):\n\r\x1b[K{}\n\r\x1b[KCall Stack (with Stack Pointer at 0x{:01X}, most recent call last):\n\r\x1b[K{}\n\r\x1b[KI = 0x{:03X}, PC = 0x{:03X}, DT = 0x{:02X}, ST = 0x{:02X}\n\x1b[J",
+                    "\x1b[1;1H{}\
+\x1b[KReal Main Frequency: {}Hz
+\r\x1b[KRegisters (v0-vF):
+\r\x1b[K{}
+\r\x1b[KCall Stack (with Stack Pointer at 0x{:01X}, most recent call last):
+\r\x1b[K{}
+\r\x1b[KI = 0x{:03X}, PC = 0x{:03X}, DT = 0x{:02X}, ST = 0x{:02X}\n\x1b[J",
                     information_head,
                     real_frequency_hz,
                     virtual_machine_status_snapshot

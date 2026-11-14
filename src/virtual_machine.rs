@@ -314,9 +314,7 @@ impl VirtualMachine {
         };
         match self.clock.receiver.try_recv() {
             Ok(_) => {}
-            Err(_) => {
-                return false;
-            }
+            Err(_) => return false,
         };
         self.step();
         self.last_tick = Instant::now();
@@ -521,7 +519,7 @@ impl VirtualMachine {
             Opcode::Call(address) => {
                 if self.stack_pointer >= 16 {
                     println!(
-                        "Call stack overflows while attempting to push return address 0x{:03X}.\nCall Stack (with Stack Pointer at 0xF, most recent call last):\n{}",
+                        "Call stack overflows while attempting to push return address 0x{:03X}.\nCall Stack (with Stack Pointer at 0x10, most recent call last):\n{}",
                         self.program_counter,
                         self.stack
                             .iter()
