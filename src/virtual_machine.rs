@@ -3,9 +3,7 @@ use std::{
     f32::consts::PI,
     path::Path,
     process::exit,
-    sync::{Arc, Mutex, mpsc},
-    thread,
-    time::{Duration, Instant},
+    sync::{Arc, Mutex},
 };
 
 use cpal::{
@@ -14,13 +12,9 @@ use cpal::{
 };
 
 use crate::{
-    instruction::Opcode, memory::RAM, random::TinyMT8Bit, screen::Screen, spin_sleep::sleep,
+    instruction::Opcode, memory::RAM, random::TinyMT8Bit, screen::Screen,
     stderr_silencer::with_stderr_silenced,
 };
-
-const FREQUENCY_60HZ: Duration = Duration::from_nanos(1_000_000_000 / 60);
-const DURATION_50NS: Duration = Duration::from_nanos(50);
-const DURATION_1_000NS: Duration = Duration::from_nanos(1_000);
 
 const FONT: [u8; 80] = [
     0xF0, 0x90, 0x90, 0x90, 0xF0, // 0
@@ -40,79 +34,6 @@ const FONT: [u8; 80] = [
     0xF0, 0x80, 0xF0, 0x80, 0xF0, // E
     0xF0, 0x80, 0xF0, 0x80, 0x80, // F
 ];
-
-pub enum Speed {
-    SpeedUp,
-    SlowDown,
-}
-
-struct Clock {
-    receiver: mpsc::Receiver<()>,
-}
-
-impl Clock {
-    pub fn new(frequency_hz: u32) -> (mpsc::Sender<Speed>, Self) {
-        let (tx, rx) = mpsc::channel();
-        let clock: Clock = Clock { receiver: rx };
-
-        let (speed_tx, speed_rx) = mpsc::channel::<Speed>();
-
-        thread::spawn(move || {
-            if frequency_hz == 0 {
-                loop {
-                    let _: Result<(), mpsc::SendError<()>> = tx.send(());
-                }
-            } else if frequency_hz < 2_000 {
-                let frequency_ns: u32 = 1_000_000_000 as u32 / frequency_hz;
-                let mut duration: Duration = Duration::new(0, frequency_ns - 1_000); // Relatively precise
-                loop {
-                    sleep(duration);
-                    if let Ok(action) = speed_rx.try_recv() {
-                        match action {
-                            Speed::SpeedUp => {
-                                duration -= if duration >= DURATION_1_000NS {
-                                    DURATION_1_000NS
-                                } else {
-                                    duration
-                                };
-                            }
-                            Speed::SlowDown => {
-                                duration += DURATION_50NS;
-                            }
-                        };
-                    };
-                    let _: Result<(), mpsc::SendError<()>> = tx.send(());
-                }
-            } else {
-                let frequency_ns: u32 = 1_000_000_000 as u32 / frequency_hz;
-                let mut duration: Duration = Duration::new(0, frequency_ns);
-                let mut last_sleep: Instant = Instant::now();
-                loop {
-                    while Instant::now() - last_sleep <= duration {
-                        if let Ok(action) = speed_rx.try_recv() {
-                            match action {
-                                Speed::SpeedUp => {
-                                    duration -= if duration >= DURATION_50NS {
-                                        DURATION_50NS
-                                    } else {
-                                        duration
-                                    };
-                                }
-                                Speed::SlowDown => {
-                                    duration += DURATION_50NS;
-                                }
-                            };
-                        };
-                    }
-                    last_sleep = Instant::now();
-                    let _: Result<(), mpsc::SendError<()>> = tx.send(());
-                }
-            };
-        });
-
-        (speed_tx, clock)
-    }
-}
 
 pub struct AudioPlayer {
     _stream: Option<Stream>,
@@ -185,10 +106,7 @@ impl AudioPlayer {
 }
 
 pub struct VirtualMachine {
-    running_at_frequency_hz: u32,
-    no_vertical_synchronization: bool,
     current_keys: [bool; 16],
-    clock: Clock,
     program_counter: usize,
     ram: RAM<4096>,
     screen: Screen,
@@ -198,30 +116,18 @@ pub struct VirtualMachine {
     index_register: u16,
     delay_timer: u8,
     sound_timer: u8,
-    update_receiver: mpsc::Receiver<()>,
     wait_key_released: bool,
-    last_tick: Instant,
-    last_update: Instant,
     random_number_generator: TinyMT8Bit,
     audio_player: AudioPlayer,
     was_playing: bool,
+    drew: bool,
 }
 
 impl VirtualMachine {
-    pub fn new(
-        frequency_hz: u32,
-        rom_file_path: Option<&Path>,
-        program_to_load: Option<&[u8]>,
-        no_vertical_synchronization: bool,
-    ) -> (mpsc::Sender<Speed>, Self) {
+    pub fn new(rom_file_path: Option<&Path>, program_to_load: Option<&[u8]>) -> Self {
         {
-            let (tx, rx) = mpsc::channel();
-            let (speed_tx, clock) = Clock::new(frequency_hz);
             let virtual_machine_instance: VirtualMachine = VirtualMachine {
-                running_at_frequency_hz: frequency_hz,
-                no_vertical_synchronization: no_vertical_synchronization,
                 current_keys: [false; 16],
-                clock: clock,
                 program_counter: 0x200,
                 ram: if let Some(path) = rom_file_path {
                     let mut ram: RAM<4096> = RAM::new();
@@ -241,21 +147,13 @@ impl VirtualMachine {
                 index_register: 0,
                 delay_timer: 0,
                 sound_timer: 0,
-                update_receiver: rx,
                 wait_key_released: false,
-                last_tick: Instant::now(),
-                last_update: Instant::now(),
                 random_number_generator: TinyMT8Bit::new(),
                 audio_player: AudioPlayer::new(),
                 was_playing: false,
+                drew: false,
             };
-            thread::spawn(move || {
-                loop {
-                    sleep(FREQUENCY_60HZ);
-                    let _: Result<(), mpsc::SendError<()>> = tx.send(());
-                }
-            });
-            (speed_tx, virtual_machine_instance)
+            virtual_machine_instance
         }
     }
 
@@ -286,55 +184,31 @@ impl VirtualMachine {
         )
     }
 
-    pub fn tick(self: &mut Self) -> bool {
-        match self.update_receiver.try_recv() {
-            Ok(_) => {
-                self.update_timer();
-                self.last_update = Instant::now();
-            }
-            Err(_) => {
-                if self.running_at_frequency_hz != 0 && self.running_at_frequency_hz < 1990 {
-                    let now: Instant = Instant::now();
-                    let tick_duration: Duration =
-                        Duration::from_nanos((1_000_000_000 / self.running_at_frequency_hz) as u64);
-                    if !(now - self.last_tick >= tick_duration)
-                        && !(now - self.last_update >= FREQUENCY_60HZ)
-                    {
-                        let remain_tick: Duration = tick_duration - (now - self.last_tick);
-                        let remain_update: Duration = FREQUENCY_60HZ - (now - self.last_update);
-                        sleep(remain_tick.min(remain_update));
-                    };
-                };
-            }
-        };
+    pub fn take_drew(self: &mut Self) -> bool {
+        let drew: bool = self.drew;
+        self.drew = false;
+        drew
+    }
+
+    pub fn tick(self: &mut Self) -> () {
         let should_play: bool = self.sound_timer > 0;
         if should_play != self.was_playing {
             self.audio_player.set_playing(should_play);
             self.was_playing = should_play;
         };
-        match self.clock.receiver.try_recv() {
-            Ok(_) => {}
-            Err(_) => return false,
-        };
-        self.step();
-        self.last_tick = Instant::now();
-        true
+        let instruction: u16 = self.fetch();
+        let instruction_decoded: Opcode = self.decode(instruction);
+        self.execute(instruction_decoded);
     }
 
     #[inline(always)]
-    fn update_timer(self: &mut Self) -> () {
+    pub fn update_timer(self: &mut Self) -> () {
         if self.delay_timer > 0 {
             self.delay_timer -= 1;
         };
         if self.sound_timer > 0 {
             self.sound_timer -= 1;
         };
-    }
-
-    fn step(self: &mut Self) -> () {
-        let instruction: u16 = self.fetch();
-        let instruction_decoded: Opcode = self.decode(instruction);
-        self.execute(instruction_decoded);
     }
 
     #[inline(always)]
@@ -505,9 +379,7 @@ impl VirtualMachine {
         match instruction_decoded {
             Opcode::ClearScreen => {
                 self.screen.clear();
-                if !self.no_vertical_synchronization {
-                    self.screen.synchronize();
-                };
+                self.drew = true;
             }
             Opcode::Return => {
                 self.stack_pointer -= 1;
@@ -626,10 +498,7 @@ impl VirtualMachine {
 
                 self.registers[0xF] =
                     self.screen.draw_sprite(x_position, y_position, &sprite) as u8;
-
-                if !self.no_vertical_synchronization {
-                    self.screen.synchronize();
-                };
+                self.drew = true;
             }
             Opcode::SkipKey(x) => {
                 if self.current_keys[self.registers[x as usize] as usize] {

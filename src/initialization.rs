@@ -1,4 +1,4 @@
-use std::{path::Path, sync::mpsc::Sender};
+use std::path::Path;
 
 use minifb::{Window, WindowOptions};
 
@@ -160,37 +160,24 @@ use crate::virtual_machine::VirtualMachine;
 // Empty
 const ROM: &[u8] = &[];
 
-pub fn initialize(
-    frequence_hz: u32,
-    rom_file_path: Option<&Path>,
-    no_vertical_synchronization: bool,
-) -> (
-    (Sender<crate::virtual_machine::Speed>, VirtualMachine),
-    Window,
-) {
+pub fn initialize(rom_file_path: Option<&Path>) -> (VirtualMachine, Window) {
     (
         match rom_file_path {
             Some(path) => {
-                let (speed_tx, mut virtual_machine) = VirtualMachine::new(
-                    frequence_hz,
-                    Some(path),
-                    None,
-                    no_vertical_synchronization,
-                );
+                let mut virtual_machine: VirtualMachine = VirtualMachine::new(Some(path), None);
                 virtual_machine.set_font(None);
-                (speed_tx, virtual_machine)
+                virtual_machine
             }
             None => {
-                let (speed_tx, mut virtual_machine) =
-                    VirtualMachine::new(frequence_hz, None, Some(ROM), no_vertical_synchronization);
+                let mut virtual_machine: VirtualMachine = VirtualMachine::new(None, Some(ROM));
                 virtual_machine.set_font(None);
-                (speed_tx, virtual_machine)
+                virtual_machine
             }
         },
         match Window::new("Tuff Virtual Machine", 640, 320, WindowOptions::default()) {
-            Ok(win) => win,
-            Err(err) => {
-                panic!("Unable to create window {}", err);
+            Ok(window) => window,
+            Err(error) => {
+                panic!("Unable to create window {}", error);
             }
         },
     )

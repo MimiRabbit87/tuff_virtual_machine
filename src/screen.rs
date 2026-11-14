@@ -1,16 +1,12 @@
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-
 #[derive(Clone)]
 pub struct Screen {
     buffer: [bool; 64 * 32],
-    draw_flag: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl Screen {
     pub fn new() -> Self {
         Screen {
             buffer: [false; 64 * 32],
-            draw_flag: Arc::new((Mutex::new(false), Condvar::new())),
         }
     }
 
@@ -54,21 +50,5 @@ impl Screen {
         let old: bool = self.buffer[y_position * 64 + x_position];
         self.buffer[y_position * 64 + x_position] ^= set;
         old && set
-    }
-
-    pub fn set_drew(self: &Self) -> () {
-        let (lock, cvar) = &*self.draw_flag;
-        let mut drew: MutexGuard<'_, bool> = lock.lock().unwrap();
-        *drew = true;
-        cvar.notify_all();
-    }
-
-    pub fn synchronize(self: &Self) -> () {
-        let (lock, cvar) = &*self.draw_flag;
-        let mut drew: MutexGuard<'_, bool> = lock.lock().unwrap();
-        while !*drew {
-            drew = cvar.wait(drew).unwrap();
-        }
-        *drew = false;
     }
 }
