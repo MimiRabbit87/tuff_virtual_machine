@@ -63,7 +63,7 @@ impl Arguments {
                 is_help = true;
                 break;
             } else if argument == "--version" {
-                println!("\x1b[0mTuff Virtual Machine 0.1.1");
+                println!("\x1b[0mTuff Virtual Machine {}", env!("CARGO_PKG_VERSION"));
                 should_exit = true;
                 is_help = true;
                 break;
@@ -74,14 +74,18 @@ impl Arguments {
                     );
                 };
                 if let Some(value) = arguments.next() {
-                    if let Ok(num) = value.parse::<u32>() {
-                        running_at_frequency_hz = Some(num);
-                        temp |= 0b0000_1000;
-                    } else {
-                        error_exit!(
-                            "\x1b[1;31merror: \x1b[0minvalid value '\x1b[1;33m{}\x1b[0m' for '\x1b[1;33m--frequency <FREQUENCY_HZ>\x1b[0m': number too large to fit in target type",
-                            value
-                        );
+                    match value.parse::<u32>() {
+                        Ok(num) => {
+                            running_at_frequency_hz = Some(num);
+                            temp |= 0b0000_1000;
+                        }
+                        Err(error) => {
+                            error_exit!(
+                                "\x1b[1;31merror: \x1b[0minvalid value '\x1b[1;33m{}\x1b[0m' for '\x1b[1;33m--frequency <FREQUENCY_HZ>\x1b[0m': {}",
+                                value,
+                                error
+                            );
+                        }
                     };
                 } else {
                     error_exit!(
@@ -143,7 +147,10 @@ impl Arguments {
                             break;
                         }
                         'V' => {
-                            println!("\x1b[0mTuff Virtual Machine 0.1.1\x1b[0m");
+                            println!(
+                                "\x1b[0mTuff Virtual Machine {}\x1b[0m",
+                                env!("CARGO_PKG_VERSION")
+                            );
                             should_exit = true;
                             is_help = true;
                             break;
@@ -164,26 +171,34 @@ impl Arguments {
                             };
                             if i + 1 < characters.len() {
                                 let value_string: String = characters[i + 1..].iter().collect();
-                                if let Ok(number) = value_string.parse::<u32>() {
-                                    running_at_frequency_hz = Some(number);
-                                    temp |= 0b0000_1000;
-                                    i = characters.len();
-                                } else {
-                                    error_exit!(
-                                        "\x1b[1;31merror: \x1b[0minvalid value '\x1b[1;33m{}\x1b[0m' for '\x1b[1;33m-f <FREQUENCY_HZ>\x1b[0m': number too large to fit in target type",
-                                        value_string
-                                    );
+                                match value_string.parse::<u32>() {
+                                    Ok(number) => {
+                                        running_at_frequency_hz = Some(number);
+                                        temp |= 0b0000_1000;
+                                        i = characters.len();
+                                    }
+                                    Err(error) => {
+                                        error_exit!(
+                                            "\x1b[1;31merror: \x1b[0minvalid value '\x1b[1;33m{}\x1b[0m' for '\x1b[1;33m-f <FREQUENCY_HZ>\x1b[0m': {}",
+                                            value_string,
+                                            error
+                                        );
+                                    }
                                 };
                             } else {
                                 if let Some(value) = arguments.next() {
-                                    if let Ok(number) = value.parse::<u32>() {
-                                        running_at_frequency_hz = Some(number);
-                                        temp |= 0b0000_1000;
-                                    } else {
-                                        error_exit!(
-                                            "\x1b[1;31merror: \x1b[0minvalid value '\x1b[1;33m{}\x1b[0m' for '\x1b[1;33m-f <FREQUENCY_HZ>\x1b[0m': number too large to fit in target type",
-                                            value
-                                        );
+                                    match value.parse::<u32>() {
+                                        Ok(number) => {
+                                            running_at_frequency_hz = Some(number);
+                                            temp |= 0b0000_1000;
+                                        }
+                                        Err(error) => {
+                                            error_exit!(
+                                                "\x1b[1;31merror: \x1b[0minvalid value '\x1b[1;33m{}\x1b[0m' for '\x1b[1;33m-f <FREQUENCY_HZ>\x1b[0m': {}",
+                                                value,
+                                                error
+                                            );
+                                        }
                                     };
                                 } else {
                                     error_exit!(

@@ -390,6 +390,13 @@ impl VirtualMachine {
                 self.drew = true;
             }
             Opcode::Return => {
+                if self.stack_pointer == 0 {
+                    println!(
+                        "Call stack underflows while attempting to execute 0x00EE (return) at 0x{:03X}: the call stack is empty.",
+                        self.program_counter - 2
+                    );
+                    exit(1);
+                };
                 self.stack_pointer -= 1;
                 self.program_counter =
                     self.stack.get(self.stack_pointer).copied().unwrap() as usize;
