@@ -9,65 +9,45 @@ mod stderr_silencer;
 mod virtual_machine;
 
 use std::{
-    cmp::Reverse,
-    collections::BinaryHeap,
     io::Write,
     path::Path,
     print, println,
-    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use minifb::Key;
 
-use crate::{argument::Arguments, screen::Screen, spin_sleep::sleep};
+use crate::{argument::Arguments, spin_sleep::sleep};
 
 const FREQUENCY_60HZ: Duration = Duration::from_nanos(1_000_000_000 / 60);
 const DURATION_1_SECOND: Duration = Duration::from_secs(1);
 const UNDER_RECOMMENDED_FREQUENCY_HZ: u16 = 1990;
 const TICK_RATE: u8 = 60;
+const INFORMATION_UPDATE_RATE: u8 = 100;
 const DURATION_FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / TICK_RATE as u64);
+const DURATION_INFORMATION_UPDATE_INTERVAL: Duration =
+    Duration::from_nanos(1_000_000_000 / INFORMATION_UPDATE_RATE as u64);
+const TASK_UPDATE_TIMER: usize = 0;
+const TASK_RENDER: usize = 1;
+const TASK_TICK: usize = 2;
+const TASK_UPDATE_REAL_FREQUENCY: usize = 3;
+const TASK_SHOW_INFORMATION: usize = 4;
+const TASK_COUNT: usize = 5;
 
-#[derive(Eq, Ord, PartialEq, PartialOrd)]
-enum Task {
-    Render,
-    UpdateTimer,
-    ShowInformation,
-    Tick,
+fn format_registers(registers: &[u8; 16]) -> String {
+    registers
+        .iter()
+        .map(|&x| format!("0x{:02X}", x))
+        .collect::<Vec<String>>()
+        .join(" ")
 }
 
-struct Scheduler {
-    tasks: BinaryHeap<Reverse<(Instant, u64, Task)>>,
-    next_task_id: u64,
-}
-
-impl Scheduler {
-    fn new() -> Self {
-        Self {
-            tasks: BinaryHeap::new(),
-            next_task_id: 0,
-        }
-    }
-
-    fn schedule(self: &mut Self, due: Instant, task: Task) -> () {
-        self.tasks.push(Reverse((due, self.next_task_id, task)));
-        self.next_task_id += 1;
-    }
-
-    fn next_due(self: &Self) -> Option<Instant> {
-        self.tasks.peek().map(|Reverse((due, _, _))| *due)
-    }
-
-    fn pop_due(self: &mut Self, now: Instant) -> Vec<Task> {
-        let mut due: Vec<Task> = Vec::new();
-        while let Some(Reverse((t, _, _))) = self.tasks.peek() {
-            if *t > now {
-                break;
-            };
-            due.push(self.tasks.pop().unwrap().0.2);
-        }
-        due
-    }
+fn format_call_stack(stack: &[u16; 16]) -> String {
+    stack
+        .iter()
+        .map(|&x| format!("0x{:03X}", x))
+        .collect::<Vec<String>>()
+        .join(" ")
 }
 
 fn main() -> () {
@@ -109,7 +89,7 @@ run Tuff Virtual Machine at frequency of around 500Hz.\n"
             {
                 format!(
                     "\
-\r\x1b[KWarning: Running at high frequency (above {}KHz) may bring instability, \
+\r\x1b[KWarning: Running at high frequency (above {}Hz) may bring instability, \
 high power consumption, and program crashes!
 \r\x1b[KNote: Recommended frequency is below {}Hz for optimal stability.\n",
                     UNDER_RECOMMENDED_FREQUENCY_HZ, UNDER_RECOMMENDED_FREQUENCY_HZ
@@ -122,16 +102,8 @@ high power consumption, and program crashes!
 
     let (mut virtual_machine_instance, mut window) = initialization::initialize(rom_file_path);
 
-    let current_key: Arc<Mutex<[bool; 16]>> = Arc::new(Mutex::new([false; 16]));
-
-    let screen: Arc<Mutex<Screen>> = Arc::new(Mutex::new(Screen::new()));
-
-    let mut screen_buffer: [u32; 64 * 32] = [0; 64 * 32];
-
-    let mut scheduler: Scheduler = Scheduler::new();
     let mut tick_counter: u32 = 0;
-    let mut real_frequency_hz: u32;
-    let mut virtual_machine_status_snapshot: ([u8; 16], [u16; 16], usize, u16, usize, u8, u8);
+    let mut real_frequency_hz: u32 = 0;
 
     let tick_interval: Duration = Duration::from_nanos(if running_at_frequency_hz == 0 {
         0
@@ -139,123 +111,217 @@ high power consumption, and program crashes!
         1_000_000_000 / running_at_frequency_hz as u64
     });
 
-    let first_due: Instant = Instant::now();
-    scheduler.schedule(first_due, Task::UpdateTimer);
-    scheduler.schedule(first_due, Task::Tick);
-    scheduler.schedule(first_due, Task::Render);
-    scheduler.schedule(first_due + DURATION_1_SECOND, Task::ShowInformation);
+    let mut next_due: [Instant; TASK_COUNT] = [Instant::now(); TASK_COUNT];
 
-    let mut next_render_due: Instant = Instant::now() + DURATION_FRAME_INTERVAL;
-    while window.is_open() {
-        let now: Instant = Instant::now();
+    if running_at_frequency_hz == 0 {
+        let mut drew: bool = false;
 
-        for task in scheduler.pop_due(now) {
-            match task {
-                Task::UpdateTimer => {
-                    virtual_machine_instance.update_timer();
-                    scheduler.schedule(now + FREQUENCY_60HZ, Task::UpdateTimer);
-                }
-                Task::Tick => {
-                    virtual_machine_instance.tick();
-                    tick_counter += 1;
-                    let next_tick_due: Instant =
-                        if !no_vertical_synchronization && virtual_machine_instance.take_drew() {
-                            (next_render_due + Duration::from_nanos(1)).max(now + tick_interval)
-                        } else {
-                            now + tick_interval
-                        };
-                    scheduler.schedule(next_tick_due, Task::Tick);
-                }
-                Task::Render => {
-                    if window.is_key_down(Key::Escape) {
-                        println!("\nQuit.");
-                        std::process::exit(0);
-                    };
+        while window.is_open() {
+            if window.is_key_down(Key::Escape) {
+                break;
+            };
 
-                    if let Ok(mut keys) = current_key.lock() {
-                        keys[0x0] = window.is_key_down(Key::X);
-                        keys[0x1] = window.is_key_down(Key::Key1);
-                        keys[0x2] = window.is_key_down(Key::Key2);
-                        keys[0x3] = window.is_key_down(Key::Key3);
-                        keys[0x4] = window.is_key_down(Key::Q);
-                        keys[0x5] = window.is_key_down(Key::W);
-                        keys[0x6] = window.is_key_down(Key::E);
-                        keys[0x7] = window.is_key_down(Key::A);
-                        keys[0x8] = window.is_key_down(Key::S);
-                        keys[0x9] = window.is_key_down(Key::D);
-                        keys[0xA] = window.is_key_down(Key::Z);
-                        keys[0xB] = window.is_key_down(Key::C);
-                        keys[0xC] = window.is_key_down(Key::Key4);
-                        keys[0xD] = window.is_key_down(Key::R);
-                        keys[0xE] = window.is_key_down(Key::F);
-                        keys[0xF] = window.is_key_down(Key::V);
-                        virtual_machine_instance.set_current_key(&keys);
-                    };
+            let now: Instant = Instant::now();
 
-                    if let Ok(mut s) = screen.lock() {
-                        *s = virtual_machine_instance.get_screen().clone();
-                        let original_buffer: [bool; 64 * 32] = s.get_buffer();
-                        let mut converted_buffer: [u32; 64 * 32] = [0; 64 * 32];
-                        for (i, pixel) in original_buffer.iter().enumerate() {
-                            converted_buffer[i] = (*pixel as u32) * 0xFFFFFF;
-                        }
-                        screen_buffer = converted_buffer;
-                    };
+            if next_due[TASK_UPDATE_TIMER] <= now {
+                virtual_machine_instance.update_timer();
+                next_due[TASK_UPDATE_TIMER] += FREQUENCY_60HZ;
+            };
 
-                    let _: Result<(), minifb::Error> =
-                        window.update_with_buffer(&screen_buffer, 64, 32);
+            let is_rendered: bool = next_due[TASK_RENDER] <= now;
+            if is_rendered {
+                let keys: u16 = ((window.is_key_down(Key::X) as u16) << 0x0)
+                    | ((window.is_key_down(Key::Key1) as u16) << 0x1)
+                    | ((window.is_key_down(Key::Key2) as u16) << 0x2)
+                    | ((window.is_key_down(Key::Key3) as u16) << 0x3)
+                    | ((window.is_key_down(Key::Q) as u16) << 0x4)
+                    | ((window.is_key_down(Key::W) as u16) << 0x5)
+                    | ((window.is_key_down(Key::E) as u16) << 0x6)
+                    | ((window.is_key_down(Key::A) as u16) << 0x7)
+                    | ((window.is_key_down(Key::S) as u16) << 0x8)
+                    | ((window.is_key_down(Key::D) as u16) << 0x9)
+                    | ((window.is_key_down(Key::Z) as u16) << 0xA)
+                    | ((window.is_key_down(Key::C) as u16) << 0xB)
+                    | ((window.is_key_down(Key::Key4) as u16) << 0xC)
+                    | ((window.is_key_down(Key::R) as u16) << 0xD)
+                    | ((window.is_key_down(Key::F) as u16) << 0xE)
+                    | ((window.is_key_down(Key::V) as u16) << 0xF);
+                virtual_machine_instance.set_current_key(keys);
 
-                    next_render_due = now + DURATION_FRAME_INTERVAL;
-                    scheduler.schedule(next_render_due, Task::Render);
-                }
-                Task::ShowInformation => {
-                    real_frequency_hz = tick_counter;
-                    tick_counter = 0;
-                    if show_information {
-                        virtual_machine_status_snapshot = virtual_machine_instance.get_register();
-                        let information: String = format!(
-                            "\x1b[1;1H{}\
-\x1b[KReal Main Frequency: {}Hz
-\r\x1b[KRegisters (v0-vF):
-\r\x1b[K{}
-\r\x1b[KCall Stack (with Stack Pointer at 0x{:01X}, most recent call last):
-\r\x1b[K{}
-\r\x1b[KI = 0x{:03X}, PC = 0x{:03X}, DT = 0x{:02X}, ST = 0x{:02X}\n\x1b[J",
-                            information_head,
-                            real_frequency_hz,
-                            virtual_machine_status_snapshot
-                                .0
-                                .iter()
-                                .map(|&x| format!("0x{:02X}", x))
-                                .collect::<Vec<String>>()
-                                .join(" "),
-                            virtual_machine_status_snapshot.2,
-                            virtual_machine_status_snapshot
-                                .1
-                                .iter()
-                                .map(|&x| format!("0x{:03X}", x))
-                                .collect::<Vec<String>>()
-                                .join(" "),
-                            virtual_machine_status_snapshot.3,
-                            virtual_machine_status_snapshot.4,
-                            virtual_machine_status_snapshot.5,
-                            virtual_machine_status_snapshot.6
-                        );
-                        print!("{}", information);
-                    } else {
-                        print!("\r\x1b[KReal Main Frequency: {}Hz", real_frequency_hz);
-                        std::io::stdout().flush().unwrap();
-                    };
-                    scheduler.schedule(now + DURATION_1_SECOND, Task::ShowInformation);
-                }
+                let _ = window.update_with_buffer(
+                    virtual_machine_instance.get_screen().get_buffer(),
+                    64,
+                    32,
+                );
+
+                next_due[TASK_RENDER] = (next_due[TASK_RENDER] + DURATION_FRAME_INTERVAL)
+                    .max(now + Duration::from_millis(1));
+            };
+
+            if no_vertical_synchronization || !drew || (drew && is_rendered) {
+                virtual_machine_instance.tick();
+                tick_counter += 1;
+                drew = virtual_machine_instance.take_drew();
+            };
+
+            if next_due[TASK_UPDATE_REAL_FREQUENCY] <= now {
+                real_frequency_hz = tick_counter;
+                tick_counter = 0;
+                next_due[TASK_UPDATE_REAL_FREQUENCY] += DURATION_1_SECOND;
+            };
+
+            if next_due[TASK_SHOW_INFORMATION] <= now {
+                if show_information {
+                    let virtual_machine_status_snapshot: (
+                        [u8; 16],
+                        [u16; 16],
+                        usize,
+                        u16,
+                        usize,
+                        u8,
+                        u8,
+                    ) = virtual_machine_instance.get_register();
+                    let information: String = format!(
+                        concat!(
+                            "\x1b[1;1H{head}",
+                            "\x1b[KReal Main Frequency: {frequency}Hz\n",
+                            "\r\x1b[KRegisters (v0-vF):\n",
+                            "\r\x1b[K{registers}\n",
+                            "\r\x1b[KCall Stack (with Stack Pointer at 0x{stack_pointer:01X}, most recent call last):\n",
+                            "\r\x1b[K{stack}\n",
+                            "\r\x1b[KI = 0x{index_register:03X}, PC = 0x{program_counter:03X}, DT = 0x{delay_timer:02X}, ST = 0x{sound_timer:02X}\n",
+                            "\x1b[J",
+                        ),
+                        head = information_head,
+                        frequency = real_frequency_hz,
+                        registers = format_registers(&virtual_machine_status_snapshot.0),
+                        stack_pointer = virtual_machine_status_snapshot.2,
+                        stack = format_call_stack(&virtual_machine_status_snapshot.1),
+                        index_register = virtual_machine_status_snapshot.3,
+                        program_counter = virtual_machine_status_snapshot.4,
+                        delay_timer = virtual_machine_status_snapshot.5,
+                        sound_timer = virtual_machine_status_snapshot.6,
+                    );
+                    print!("{}", information);
+                    next_due[TASK_SHOW_INFORMATION] += DURATION_INFORMATION_UPDATE_INTERVAL;
+                } else {
+                    print!("\r\x1b[KReal Main Frequency: {}Hz", real_frequency_hz);
+                    std::io::stdout().flush().unwrap();
+                    next_due[TASK_SHOW_INFORMATION] += DURATION_1_SECOND;
+                };
             };
         }
+    } else {
+        while window.is_open() {
+            if window.is_key_down(Key::Escape) {
+                break;
+            };
 
-        if let Some(due) = scheduler.next_due() {
-            let remain: Duration = due.saturating_duration_since(Instant::now());
+            let now: Instant = Instant::now();
+
+            if next_due[TASK_UPDATE_TIMER] <= now {
+                virtual_machine_instance.update_timer();
+                next_due[TASK_UPDATE_TIMER] += FREQUENCY_60HZ;
+            };
+
+            if next_due[TASK_RENDER] <= now {
+                let keys: u16 = ((window.is_key_down(Key::X) as u16) << 0x0)
+                    | ((window.is_key_down(Key::Key1) as u16) << 0x1)
+                    | ((window.is_key_down(Key::Key2) as u16) << 0x2)
+                    | ((window.is_key_down(Key::Key3) as u16) << 0x3)
+                    | ((window.is_key_down(Key::Q) as u16) << 0x4)
+                    | ((window.is_key_down(Key::W) as u16) << 0x5)
+                    | ((window.is_key_down(Key::E) as u16) << 0x6)
+                    | ((window.is_key_down(Key::A) as u16) << 0x7)
+                    | ((window.is_key_down(Key::S) as u16) << 0x8)
+                    | ((window.is_key_down(Key::D) as u16) << 0x9)
+                    | ((window.is_key_down(Key::Z) as u16) << 0xA)
+                    | ((window.is_key_down(Key::C) as u16) << 0xB)
+                    | ((window.is_key_down(Key::Key4) as u16) << 0xC)
+                    | ((window.is_key_down(Key::R) as u16) << 0xD)
+                    | ((window.is_key_down(Key::F) as u16) << 0xE)
+                    | ((window.is_key_down(Key::V) as u16) << 0xF);
+                virtual_machine_instance.set_current_key(keys);
+
+                let _ = window.update_with_buffer(
+                    virtual_machine_instance.get_screen().get_buffer(),
+                    64,
+                    32,
+                );
+
+                next_due[TASK_RENDER] = (next_due[TASK_RENDER] + DURATION_FRAME_INTERVAL)
+                    .max(now + Duration::from_millis(1));
+            };
+
+            if next_due[TASK_TICK] <= now {
+                virtual_machine_instance.tick();
+                tick_counter += 1;
+                let drew: bool = virtual_machine_instance.take_drew();
+                next_due[TASK_TICK] = if !no_vertical_synchronization && drew {
+                    next_due[TASK_RENDER].max(next_due[TASK_TICK] + tick_interval)
+                } else {
+                    next_due[TASK_TICK] + tick_interval
+                };
+            };
+
+            if next_due[TASK_UPDATE_REAL_FREQUENCY] <= now {
+                real_frequency_hz = tick_counter;
+                tick_counter = 0;
+                next_due[TASK_UPDATE_REAL_FREQUENCY] += DURATION_1_SECOND;
+            };
+
+            if next_due[TASK_SHOW_INFORMATION] <= now {
+                if show_information {
+                    let virtual_machine_status_snapshot: (
+                        [u8; 16],
+                        [u16; 16],
+                        usize,
+                        u16,
+                        usize,
+                        u8,
+                        u8,
+                    ) = virtual_machine_instance.get_register();
+                    let information: String = format!(
+                        concat!(
+                            "\x1b[1;1H{head}",
+                            "\x1b[KReal Main Frequency: {frequency}Hz\n",
+                            "\r\x1b[KRegisters (v0-vF):\n",
+                            "\r\x1b[K{registers}\n",
+                            "\r\x1b[KCall Stack (with Stack Pointer at 0x{stack_pointer:01X}, most recent call last):\n",
+                            "\r\x1b[K{stack}\n",
+                            "\r\x1b[KI = 0x{index_register:03X}, PC = 0x{program_counter:03X}, DT = 0x{delay_timer:02X}, ST = 0x{sound_timer:02X}\n",
+                            "\x1b[J",
+                        ),
+                        head = information_head,
+                        frequency = real_frequency_hz,
+                        registers = format_registers(&virtual_machine_status_snapshot.0),
+                        stack_pointer = virtual_machine_status_snapshot.2,
+                        stack = format_call_stack(&virtual_machine_status_snapshot.1),
+                        index_register = virtual_machine_status_snapshot.3,
+                        program_counter = virtual_machine_status_snapshot.4,
+                        delay_timer = virtual_machine_status_snapshot.5,
+                        sound_timer = virtual_machine_status_snapshot.6,
+                    );
+                    print!("{}", information);
+                    next_due[TASK_SHOW_INFORMATION] += DURATION_INFORMATION_UPDATE_INTERVAL;
+                } else {
+                    print!("\r\x1b[KReal Main Frequency: {}Hz", real_frequency_hz);
+                    std::io::stdout().flush().unwrap();
+                    next_due[TASK_SHOW_INFORMATION] += DURATION_1_SECOND;
+                };
+            };
+
+            let sleep_until: Instant = next_due[0]
+                .min(next_due[1])
+                .min(next_due[2])
+                .min(next_due[3]);
+            let remain: Duration = sleep_until.saturating_duration_since(now);
             if remain > Duration::ZERO {
                 sleep(remain);
             };
-        };
-    }
+        }
+    };
+
+    println!("\nQuit.");
+    std::process::exit(0);
 }

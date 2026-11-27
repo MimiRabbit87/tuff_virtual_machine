@@ -1,18 +1,20 @@
-#[derive(Clone)]
+pub const COLOR_BLACK: u32 = 0x000000;
+pub const COLOR_WHITE: u32 = 0xFFFFFF;
+
 pub struct Screen {
-    buffer: [bool; 64 * 32],
+    buffer: [u32; 64 * 32],
 }
 
 impl Screen {
     pub fn new() -> Self {
         Screen {
-            buffer: [false; 64 * 32],
+            buffer: [0; 64 * 32],
         }
     }
 
     #[inline(always)]
-    pub fn get_buffer(self: &Self) -> [bool; 64 * 32] {
-        self.buffer
+    pub fn get_buffer(self: &Self) -> &[u32; 64 * 32] {
+        &self.buffer
     }
 
     pub fn draw_sprite(self: &mut Self, x: usize, y: usize, sprite: &[u8]) -> bool {
@@ -31,7 +33,7 @@ impl Screen {
                     break;
                 };
                 if (byte >> (7 - column)) & 1 == 1 {
-                    if self.xor_pixel(x_position, y_position, true) {
+                    if self.xor_pixel(x_position, y_position, COLOR_WHITE) {
                         collision = true;
                     };
                 };
@@ -42,13 +44,14 @@ impl Screen {
 
     #[inline(always)]
     pub fn clear(self: &mut Self) -> () {
-        self.buffer = [false; 64 * 32];
+        self.buffer = [0; 64 * 32];
     }
 
     #[inline(always)]
-    fn xor_pixel(self: &mut Self, x_position: usize, y_position: usize, set: bool) -> bool {
-        let old: bool = self.buffer[y_position * 64 + x_position];
-        self.buffer[y_position * 64 + x_position] ^= set;
-        old && set
+    fn xor_pixel(self: &mut Self, x_position: usize, y_position: usize, set: u32) -> bool {
+        let index: usize = y_position * 64 + x_position;
+        let old: u32 = self.buffer[index];
+        self.buffer[index] = old ^ set;
+        old != COLOR_BLACK && set != COLOR_BLACK
     }
 }

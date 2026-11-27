@@ -107,7 +107,7 @@ impl AudioPlayer {
 }
 
 pub struct VirtualMachine {
-    current_keys: [bool; 16],
+    current_keys: u16,
     program_counter: usize,
     ram: RAM<4096>,
     screen: Screen,
@@ -128,7 +128,7 @@ impl VirtualMachine {
     pub fn new(rom_file_path: Option<&Path>, program_to_load: Option<&[u8]>) -> Self {
         {
             let virtual_machine_instance: VirtualMachine = VirtualMachine {
-                current_keys: [false; 16],
+                current_keys: 0b0000_0000_0000_0000,
                 program_counter: 0x200,
                 ram: if let Some(path) = rom_file_path {
                     let mut ram: RAM<4096> = RAM::new();
@@ -170,8 +170,8 @@ impl VirtualMachine {
         };
     }
 
-    pub fn set_current_key(self: &mut Self, keys: &[bool; 16]) -> () {
-        self.current_keys = *keys;
+    pub fn set_current_key(self: &mut Self, keys: u16) -> () {
+        self.current_keys = keys;
     }
 
     pub fn get_screen(self: &Self) -> &Screen {
@@ -190,12 +190,14 @@ impl VirtualMachine {
         )
     }
 
+    #[inline(always)]
     pub fn take_drew(self: &mut Self) -> bool {
         let drew: bool = self.drew;
         self.drew = false;
         drew
     }
 
+    #[inline(always)]
     pub fn tick(self: &mut Self) -> () {
         let should_play: bool = self.sound_timer > 0;
         if should_play != self.was_playing {
@@ -507,34 +509,32 @@ impl VirtualMachine {
                 self.drew = true;
             }
             Opcode::SkipKey(x) => {
-                if self.current_keys[self.registers[x as usize] as usize] {
+                let key_index: u8 = self.registers[x as usize] & 0x0F;
+                if (self.current_keys >> key_index) & 1 == 1 {
                     self.program_counter += 2;
                 };
             }
             Opcode::SkipNotKey(x) => {
-                if !self.current_keys[self.registers[x as usize] as usize] {
+                let key_index: u8 = self.registers[x as usize] & 0x0F;
+                if (self.current_keys >> key_index) & 1 == 0 {
                     self.program_counter += 2;
                 };
             }
             Opcode::GetDelay(x) => self.registers[x as usize] = self.delay_timer,
             Opcode::WaitKey(x) => {
                 if !self.wait_key_released {
-                    let mut is_pressed: bool = false;
-                    for (i, key) in self.current_keys.iter().copied().enumerate() {
-                        if key {
-                            self.registers[x as usize] = i as u8;
-                            is_pressed = true;
-                            break;
-                        };
-                    }
-                    if is_pressed {
+                    if self.current_keys != 0 {
+                        self.registers[x as usize] = self.current_keys.trailing_zeros() as u8;
                         self.wait_key_released = true;
                     };
                     self.program_counter -= 2;
-                } else if !self.current_keys[self.registers[x as usize] as usize] {
-                    self.wait_key_released = false;
                 } else {
-                    self.program_counter -= 2;
+                    let key_index: u8 = self.registers[x as usize] & 0x0F;
+                    if (self.current_keys >> key_index) & 1 == 0 {
+                        self.wait_key_released = false;
+                    } else {
+                        self.program_counter -= 2;
+                    };
                 };
             }
             Opcode::SetDelay(x) => self.delay_timer = self.registers[x as usize],
